@@ -53,7 +53,7 @@ sudo adduser devops
 sudo usermod -aG sudo devops
 # на хосте:
 ssh-keygen -t ed25519 -C "devops-vm-key" -f ~/.ssh/devops_vm
-type $env:USERPROFILE\.ssh\devops_vm.pub | ssh devops@127.0.0.1 -p 2222 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+ssh -p 2222 devops@127.0.0.1 'umask 077; mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < ~/.ssh/devops_vm.pub
 ```
 
 Права на сервере: `~/.ssh` — 700, `~/.ssh/authorized_keys` — 600.
@@ -139,6 +139,7 @@ sudo ufw logging medium
 | `02-keys-configured` | 2026-11-08 17:44 | создан пользователь devops, вход по ключу |
 | `03-ssh-hardened` | 2026-11-08 17:52 | SSH усилен, порт 2222 (UFW ещё не включён) |
 | `04-nginx-https` | 2026-11-08 18:33 | Nginx, ресурс devops.local по HTTPS |
+| `05-docker-compose` | После проверки проекта Compose | Образ приложения, PostgreSQL и именованный том |
 
 ## 8. Веб-сервер
 
@@ -201,6 +202,27 @@ server {
 
 Применение: `sudo nginx -t && sudo systemctl reload nginx` (не `restart`). Заголовок HSTS не добавляется.
 
+## 9. Контейнеризация
+
+- Docker Engine Community 29.9.3 и Docker Compose v5.7.0 установлены из официального APT-репозитория Docker для Ubuntu (`https://download.docker.com/linux/ubuntu`, ветка `resolute stable`). После подключения репозитория и его ключа установите пакеты `docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin` и проверьте `docker version` и `docker compose version`.
+- Учётная запись `devops` входит в группу `docker` и уже имеет право `sudo`. Добавление в группу выполняется командой `sudo usermod -aG docker devops`. Новое членство вступает в силу в новой сессии. Доступ к сокету Docker предоставляет административные возможности на ВМ.
+- Исходники находятся в `app/` репозитория, проект на сервере — в `/home/devops/app`. Доставка из корня репозитория выполняется командой `rsync -avz --exclude=.env app/ devops:app/`. Создайте `/home/devops/app/.env` из `.env.example` с правами 600 и владельцем `devops`. Задайте случайный пароль PostgreSQL и `DB_HOST=db`. Значения для действующей БД при повторном деплое сохраняйте.
+- Запуск проекта на ВМ — `cd ~/app && docker compose up -d --build`. Gunicorn слушает `0.0.0.0:5000` внутри контейнера. На ВМ Compose публикует только `127.0.0.1:5000`. PostgreSQL `postgres:16-alpine` доступен как `db:5432` в сети `app_backend`. Порт БД на адресах ВМ не публикуется. Приложение запускается после статуса `healthy` у БД.
+- Том `app_db_data` смонтирован в PostgreSQL по пути `/var/lib/postgresql/data`. `docker compose down` сохраняет том. При удалении тома теряются данные PostgreSQL.
+- Для публикации приложения добавьте следующий блок в HTTPS-конфигурацию `/etc/nginx/sites-available/devops-site` из раздела 8. Остальные директивы HTTPS и обработка статического ресурса сохраняются.
+
+```nginx
+location /app/ {
+    proxy_pass http://127.0.0.1:5000/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Примените конфигурацию командой `sudo nginx -t && sudo systemctl reload nginx`. Завершающий слеш в `proxy_pass` заменяет префикс `/app/` на `/`. С хоста проверьте `curl --cacert ~/devops.crt https://devops.local/app/health` и `curl --cacert ~/devops.crt -I https://devops.local/`. На ВМ проверьте, что `docker compose ps` показывает запущенное приложение и здоровую БД, а `ss -tln` показывает порт 5000 только на `127.0.0.1`.
+
 ## Проверка
 
-`scripts/audit.sh` на сервере: все проверки пройдены, код возврата 0.
+Доставьте `scripts/audit.sh` на ВМ, например командой `scp scripts/audit.sh devops:audit.sh`. Запустите на сервере `bash ~/audit.sh` из сеанса `devops` с рабочим `sudo`. После успешного завершения всех проверок сценарий возвращает 0.
