@@ -1,0 +1,20 @@
+---
+- name: Configure and deploy the lab VM
+  hosts: vm
+  become: true
+  pre_tasks:
+    - name: Validate selection of an immutable image tag
+      ansible.builtin.assert:
+        that:
+          - app_tag is match('^[a-f0-9]{40}$')
+        fail_msg: Supply the full SHA of a published image with -e app_tag=SHA.
+      tags: [app]
+  roles:
+    - role: base
+      tags: [bootstrap]
+    - role: ssh
+      tags: [bootstrap]
+    - role: nginx
+      tags: [bootstrap]
+    - role: app
+      tags: [app]

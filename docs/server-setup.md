@@ -4,6 +4,14 @@
 На хосте Windows 10 гипервизор Hyper-V отключён (`bcdedit /set hypervisorlaunchtype off`):
 при работе VMware поверх Hyper-V гостевая система зависала (soft lockup CPU).
 
+## 10. Ansible
+
+Отдельный учебный клон создаётся из снимка `01-clean-install`. Настройка выполняется из каталога `ansible/` на управляющем узле Linux. В `inventory/bootstrap.ini` используется `student` и интерактивный sudo, в `inventory/prod.ini` — `devops` и отдельный SSH-ключ управляющего узла.
+
+Роли `base`, `ssh`, `nginx` и `app` устанавливают Docker, настраивают ключевой доступ и UFW, поднимают прокси и запускают приложение. Порт приложения — `127.0.0.1:5000`, внешний `/health` обслуживается Nginx на HTTP-порту 80.
+
+Образ `ghcr.io/maslo1911/devops-ci-app`, проверенный SHA `9ec3f2ef74b7238ed5c8ebf3e99ee6161b4d5078`. Bootstrap: `ansible-playbook -i inventory/bootstrap.ini site.yml --ask-pass --ask-become-pass`. Повторный запуск: `ansible-playbook site.yml`. Read-only аудит: `ansible-playbook verify.yml`. См. [инструкцию проекта](../ansible/README.md).
+
 ## 1. Параметры машины
 
 | Параметр | Значение |

@@ -1,0 +1,11 @@
+---
+- name: Validate the complete Nginx configuration
+  ansible.builtin.command: nginx -t
+  changed_when: false
+  listen: Reload Nginx configuration
+
+- name: Reload Nginx
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
+  listen: Reload Nginx configuration
