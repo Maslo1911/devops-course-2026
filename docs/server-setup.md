@@ -53,7 +53,7 @@ sudo adduser devops
 sudo usermod -aG sudo devops
 # на хосте:
 ssh-keygen -t ed25519 -C "devops-vm-key" -f ~/.ssh/devops_vm
-type $env:USERPROFILE\.ssh\devops_vm.pub | ssh devops@127.0.0.1 -p 2222 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+ssh -p 2222 devops@127.0.0.1 'umask 077; mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < ~/.ssh/devops_vm.pub
 ```
 
 Права на сервере: `~/.ssh` — 700, `~/.ssh/authorized_keys` — 600.
@@ -125,20 +125,104 @@ sudo ufw enable
 sudo ufw logging medium
 ```
 
-## 7. Локальное доменное имя
+### Локальное доменное имя
 
 - Хост (`C:\Windows\System32\drivers\etc\hosts`): `192.168.153.129   devops.local`, затем `ipconfig /flushdns`.
 - Сервер: `sudo hostnamectl set-hostname devops-vm`, в `/etc/hosts` строка
   `127.0.1.1 devops-vm.devops.local devops-vm`; `hostname -f` → `devops-vm.devops.local`.
 
-## 8. Снимки состояния
+## 7. Снимки состояния
 
 | Наименование | Момент создания | Состояние |
 |---|---|---|
 | `01-clean-install` | 2026-11-08 17:38 | чистая установка после `apt upgrade`, VM выключена |
 | `02-keys-configured` | 2026-11-08 17:44 | создан пользователь devops, вход по ключу |
 | `03-ssh-hardened` | 2026-11-08 17:52 | SSH усилен, порт 2222 (UFW ещё не включён) |
+| `04-nginx-https` | 2026-11-08 18:33 | Nginx, ресурс devops.local по HTTPS |
+| `05-docker-compose` | После проверки проекта Compose | Образ приложения, PostgreSQL и именованный том |
 
-## 9. Проверка
+## 8. Веб-сервер
 
-`scripts/audit.sh` на сервере: все проверки пройдены, код возврата 0.
+- Пакет: `nginx` из репозитория Ubuntu (1.28.3), `sudo apt install -y nginx`. Главный процесс — root, рабочие — `www-data`.
+- Порты 80 и 443 открыты правилами UFW из раздела 6; профили `Nginx Full` и т. п. не используются.
+- Конфигурация ресурса: `/etc/nginx/sites-available/devops-site`, ссылка
+  `/etc/nginx/sites-enabled/devops-site`; стандартный ресурс отключён удалением ссылки
+  `/etc/nginx/sites-enabled/default` (файл в `sites-available` сохранён).
+- Каталог ресурса: `/var/www/devops-site`, владелец `devops:devops`, каталоги 755, файлы 644.
+  Содержимое доставляется из каталога `site/` репозитория сценарием `scripts/deploy.sh`
+  (`rsync -avz --delete --chmod=D755,F644`), на хосте — из WSL1 (в Git Bash нет rsync).
+- Журналы: `/var/log/nginx/devops-site.access.log`, `/var/log/nginx/devops-site.error.log`.
+- Сертификат: `/etc/ssl/certs/devops.crt`, `root:root`, 644; закрытый ключ: `/etc/ssl/private/devops.key`,
+  `root:root`, 600. Самоподписанный, RSA 2048, срок действия 365 дней (до 2027-11-08), SAN `DNS:devops.local`:
+
+```bash
+sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -keyout /etc/ssl/private/devops.key \
+  -out /etc/ssl/certs/devops.crt \
+  -subj "/CN=devops.local" \
+  -addext "subjectAltName=DNS:devops.local"
+```
+
+- Клиенту сертификат передаётся по SSH: `scp devops:/etc/ssl/certs/devops.crt ~/devops.crt`,
+  проверка — `curl --cacert ~/devops.crt -I https://devops.local`.
+- `/etc/nginx/sites-available/devops-site`:
+
+```nginx
+# Блок 1: перенаправление HTTP -> HTTPS
+server {
+    listen 80;
+    listen [::]:80;
+    server_name devops.local;
+    return 301 https://$host$request_uri;
+}
+
+# Блок 2: ресурс по HTTPS
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name devops.local;
+
+    ssl_certificate     /etc/ssl/certs/devops.crt;
+    ssl_certificate_key /etc/ssl/private/devops.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    root /var/www/devops-site;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    error_page 404 /404.html;
+
+    access_log /var/log/nginx/devops-site.access.log;
+    error_log  /var/log/nginx/devops-site.error.log;
+}
+```
+
+Применение: `sudo nginx -t && sudo systemctl reload nginx` (не `restart`). Заголовок HSTS не добавляется.
+
+## 9. Контейнеризация
+
+- Docker Engine Community 29.9.3 и Docker Compose v5.7.0 установлены из официального APT-репозитория Docker для Ubuntu (`https://download.docker.com/linux/ubuntu`, ветка `resolute stable`). После подключения репозитория и его ключа установите пакеты `docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin` и проверьте `docker version` и `docker compose version`.
+- Учётная запись `devops` входит в группу `docker` и уже имеет право `sudo`. Добавление в группу выполняется командой `sudo usermod -aG docker devops`. Новое членство вступает в силу в новой сессии. Доступ к сокету Docker предоставляет административные возможности на ВМ.
+- Исходники находятся в `app/` репозитория, проект на сервере — в `/home/devops/app`. Доставка из корня репозитория выполняется командой `rsync -avz --exclude=.env app/ devops:app/`. Создайте `/home/devops/app/.env` из `.env.example` с правами 600 и владельцем `devops`. Задайте случайный пароль PostgreSQL и `DB_HOST=db`. Значения для действующей БД при повторном деплое сохраняйте.
+- Запуск проекта на ВМ — `cd ~/app && docker compose up -d --build`. Gunicorn слушает `0.0.0.0:5000` внутри контейнера. На ВМ Compose публикует только `127.0.0.1:5000`. PostgreSQL `postgres:16-alpine` доступен как `db:5432` в сети `app_backend`. Порт БД на адресах ВМ не публикуется. Приложение запускается после статуса `healthy` у БД.
+- Том `app_db_data` смонтирован в PostgreSQL по пути `/var/lib/postgresql/data`. `docker compose down` сохраняет том. При удалении тома теряются данные PostgreSQL.
+- Для публикации приложения добавьте следующий блок в HTTPS-конфигурацию `/etc/nginx/sites-available/devops-site` из раздела 8. Остальные директивы HTTPS и обработка статического ресурса сохраняются.
+
+```nginx
+location /app/ {
+    proxy_pass http://127.0.0.1:5000/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Примените конфигурацию командой `sudo nginx -t && sudo systemctl reload nginx`. Завершающий слеш в `proxy_pass` заменяет префикс `/app/` на `/`. С хоста проверьте `curl --cacert ~/devops.crt https://devops.local/app/health` и `curl --cacert ~/devops.crt -I https://devops.local/`. На ВМ проверьте, что `docker compose ps` показывает запущенное приложение и здоровую БД, а `ss -tln` показывает порт 5000 только на `127.0.0.1`.
+
+## Проверка
+
+Доставьте `scripts/audit.sh` на ВМ, например командой `scp scripts/audit.sh devops:audit.sh`. Запустите на сервере `bash ~/audit.sh` из сеанса `devops` с рабочим `sudo`. После успешного завершения всех проверок сценарий возвращает 0.
