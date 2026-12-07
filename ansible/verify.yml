@@ -1,0 +1,57 @@
+---
+- name: Check the deployed service
+  hosts: vm
+  become: true
+  tasks:
+    - name: Read listening TCP addresses
+      ansible.builtin.command: ss -tlnH
+      register: sockets
+      changed_when: false
+
+    - name: Read the active firewall policy
+      ansible.builtin.command: ufw status verbose
+      environment:
+        LC_ALL: C
+      register: firewall
+      changed_when: false
+
+    - name: Read effective SSH settings
+      ansible.builtin.command: sshd -T
+      register: ssh_settings
+      changed_when: false
+
+    - name: Inspect the deployed container
+      community.docker.docker_container_info:
+        name: "{{ app_container_name }}"
+      register: service_container
+
+    - name: Verify the application directly
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_host_port }}/health"
+        return_content: true
+        use_proxy: false
+      register: direct_health
+
+    - name: Verify the service through Nginx
+      ansible.builtin.uri:
+        url: http://127.0.0.1/health
+        return_content: true
+        use_proxy: false
+      register: nginx_health
+
+    - name: Verify configuration and observed service state
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in firewall.stdout"
+          - "'deny (incoming)' in firewall.stdout"
+          - "'permitrootlogin no' in ssh_settings.stdout_lines"
+          - "'passwordauthentication no' in ssh_settings.stdout_lines"
+          - service_container.exists
+          - service_container.container.State.Running
+          - "service_container.container.Config.Image == app_image ~ ':' ~ app_tag"
+          - "service_container.container.HostConfig.PortBindings[app_internal_port | string ~ '/tcp'] == [{'HostIp': '127.0.0.1', 'HostPort': app_host_port | string}]"
+          - sockets.stdout is search('127\\.0\\.0\\.1:' ~ app_host_port ~ '\\s')
+          - direct_health.status == 200
+          - direct_health.json.status == 'ok'
+          - nginx_health.status == 200
+          - nginx_health.json.status == 'ok'

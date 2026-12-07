@@ -1,0 +1,10 @@
+---
+app_image: ghcr.io/maslo1911/devops-ci-app
+app_tag: "9ec3f2ef74b7238ed5c8ebf3e99ee6161b4d5078"
+app_container_name: devops-ci-app
+app_host_port: 5000
+app_internal_port: 5000
+automation_user: devops
+automation_public_key_file: "{{ lookup('env', 'HOME') }}/.ssh/devops_lab.pub"
+lab_host_only_interface: ens34
+lab_host_only_address: 192.168.153.20/24

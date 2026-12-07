@@ -1,0 +1,68 @@
+---
+- name: Check the supported Ubuntu platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version is version('24.04', '>=')
+      - ansible_facts.architecture == 'x86_64'
+
+- name: Install base packages and Docker module prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - openssh-server
+      - python3-debian
+      - python3-requests
+      - ufw
+    cache_valid_time: 3600
+    state: present
+
+- name: Configure the official Docker repository
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: https://download.docker.com/linux/ubuntu
+    suites: "{{ ansible_facts.distribution_release }}"
+    components: [stable]
+    architectures: [amd64]
+    signed_by: https://download.docker.com/linux/ubuntu/gpg
+    state: present
+  register: docker_repository
+
+- name: Install Docker Engine and its plugins
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    update_cache: "{{ docker_repository.changed }}"
+    state: present
+
+- name: Start and enable Docker
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Give the cloned VM a distinct host-only address
+  ansible.builtin.copy:
+    content: |
+      network:
+        version: 2
+        ethernets:
+          {{ lab_host_only_interface }}:
+            dhcp4: false
+            addresses:
+              - {{ lab_host_only_address }}
+    dest: /etc/netplan/90-devops-lab-hostonly.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  register: lab_network
+
+- name: Apply the host-only address when it changes
+  ansible.builtin.command: netplan apply
+  when: lab_network.changed

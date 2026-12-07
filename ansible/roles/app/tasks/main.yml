@@ -1,0 +1,34 @@
+---
+- name: Allow the automation account to inspect Docker
+  ansible.builtin.user:
+    name: "{{ automation_user }}"
+    groups: docker
+    append: true
+
+- name: Pull the exact application image before replacing the current container
+  community.docker.docker_image:
+    name: "{{ app_image }}"
+    tag: "{{ app_tag }}"
+    source: pull
+    state: present
+
+- name: Run the application on loopback
+  community.docker.docker_container:
+    name: "{{ app_container_name }}"
+    image: "{{ app_image }}:{{ app_tag }}"
+    state: started
+    restart_policy: unless-stopped
+    published_ports:
+      - "127.0.0.1:{{ app_host_port }}:{{ app_internal_port }}"
+
+- name: Wait for the container to answer directly
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ app_host_port }}/health"
+    return_content: true
+    use_proxy: false
+  register: app_health
+  retries: 15
+  delay: 2
+  until: >-
+    (app_health.status | default(-1)) == 200 and
+    (app_health.json | default({})).get('status') == 'ok'
